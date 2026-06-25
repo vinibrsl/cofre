@@ -1,0 +1,195 @@
+#!/bin/sh
+set -eu
+umask 077
+
+secrets_dir="${SECRET_DIR:-$HOME/secrets}"
+
+usage() {
+  cat >&2 <<'EOF'
+Usage:
+  cofre get <name>       Print a secret to stdout
+  cofre <name>           Same as: cofre get <name>
+  cofre ls               List stored secret names
+  cofre rm <name>        Delete a stored secret
+  cofre set <name>       Prompt for a secret and store ~/secrets/<name>.gpg
+  cofre edit <name>      Edit and store ~/secrets/<name>.gpg
+  cofre help             Show this help
+
+Examples:
+  cofre set openai
+  printf '%s\n' "$OPENAI_API_KEY" | cofre set openai
+  OPENAI_API_KEY="$(cofre openai)" my-command
+  ANTHROPIC_API_KEY="$(cofre anthropic)" claude
+  cofre ls
+
+Notes:
+  - Secrets are encrypted with gpg --symmetric.
+  - `cofre set` prompts with hidden input when run from a terminal.
+  - `cofre set` reads one line from stdin when input is piped.
+  - `cofre edit` uses $EDITOR and may leave editor swap, backup, or undo files.
+  - Retrieval prints only the decrypted value to stdout.
+  - Status and errors go to stderr, so command substitution stays clean.
+  - Names may contain only letters, numbers, underscore, and dash.
+EOF
+}
+
+die() {
+  printf '%s\n' "$*" >&2
+  exit 1
+}
+
+validate_name() {
+  name="${1:-}"
+  [ -n "$name" ] || die "missing secret name"
+
+  case "$name" in
+    *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-]*)
+      die "invalid secret name: use only letters, numbers, underscore, and dash"
+      ;;
+  esac
+}
+
+secret_path() {
+  printf '%s/%s.gpg\n' "$secrets_dir" "$1"
+}
+
+gpg_secure() {
+  gpg --quiet --no-symkey-cache "$@"
+}
+
+ensure_store_dir() {
+  mkdir -p "$secrets_dir"
+  chmod 700 "$secrets_dir"
+}
+
+check_store_dir() {
+  [ -d "$secrets_dir" ] || return 1
+  chmod 700 "$secrets_dir"
+}
+
+read_hidden() {
+  prompt="$1"
+  saved_stty="$(stty -g)"
+  trap 'stty "$saved_stty"; printf "\n" >&2; exit 130' HUP INT TERM
+  printf '%s' "$prompt" >&2
+  stty -echo
+  IFS= read -r value
+  stty "$saved_stty"
+  trap cleanup HUP INT TERM
+  printf '\n' >&2
+  printf '%s\n' "$value"
+}
+
+set_secret() {
+  name="$1"
+  file="$(secret_path "$name")"
+  tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/cofre.XXXXXX")"
+  encrypted="$tmpdir/$name.gpg"
+
+  cleanup() {
+    rm -rf "$tmpdir"
+  }
+  trap cleanup EXIT HUP INT TERM
+
+  chmod 700 "$tmpdir"
+
+  if [ -t 0 ]; then
+    secret="$(read_hidden "Secret: ")"
+    confirm="$(read_hidden "Confirm: ")"
+    [ "$secret" = "$confirm" ] || die "secrets did not match"
+  else
+    IFS= read -r secret || secret=""
+  fi
+
+  [ -n "$secret" ] || die "empty secret not stored"
+  printf '%s\n' "$secret" | gpg_secure --yes --symmetric --cipher-algo AES256 --output "$encrypted"
+  [ -s "$encrypted" ] || die "empty secret not stored"
+  chmod 600 "$encrypted"
+  mv "$encrypted" "$file"
+  printf 'stored %s\n' "$file" >&2
+}
+
+edit_secret() {
+  name="$1"
+  file="$(secret_path "$name")"
+  editor="${EDITOR:-vi}"
+  tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/cofre.XXXXXX")"
+  plain="$tmpdir/$name"
+  encrypted="$tmpdir/$name.gpg"
+
+  printf 'warning: editor mode writes plaintext to a temp file and may leave editor swap, backup, or undo files\n' >&2
+
+  cleanup() {
+    rm -rf "$tmpdir"
+  }
+  trap cleanup EXIT HUP INT TERM
+
+  chmod 700 "$tmpdir"
+  touch "$plain"
+  chmod 600 "$plain"
+
+  if [ -f "$file" ]; then
+    gpg_secure --decrypt "$file" >"$plain"
+  fi
+
+  "$editor" "$plain"
+
+  [ -s "$plain" ] || die "empty secret not stored"
+
+  gpg_secure --yes --symmetric --cipher-algo AES256 --output "$encrypted" <"$plain"
+  chmod 600 "$encrypted"
+  mv "$encrypted" "$file"
+  printf 'stored %s\n' "$file" >&2
+}
+
+cmd="${1:-help}"
+case "$cmd" in
+  help|-h|--help)
+    usage
+    ;;
+
+  set)
+    name="${2:-}"
+    validate_name "$name"
+    ensure_store_dir
+    set_secret "$name"
+    ;;
+
+  edit)
+    name="${2:-}"
+    validate_name "$name"
+    ensure_store_dir
+    edit_secret "$name"
+    ;;
+
+  get)
+    name="${2:-}"
+    validate_name "$name"
+    check_store_dir || die "secret not found: $name"
+    file="$(secret_path "$name")"
+    [ -f "$file" ] || die "secret not found: $name"
+    gpg_secure --decrypt "$file"
+    ;;
+
+  ls|list)
+    check_store_dir || exit 0
+    find "$secrets_dir" -maxdepth 1 -type f -name '*.gpg' -exec basename {} .gpg \; | sort
+    ;;
+
+  rm|delete|remove)
+    name="${2:-}"
+    validate_name "$name"
+    check_store_dir || die "secret not found: $name"
+    file="$(secret_path "$name")"
+    [ -f "$file" ] || die "secret not found: $name"
+    rm -i "$file"
+    ;;
+
+  *)
+    validate_name "$cmd"
+    check_store_dir || die "secret not found: $cmd"
+    file="$(secret_path "$cmd")"
+    [ -f "$file" ] || die "secret not found: $cmd"
+    gpg_secure --decrypt "$file"
+    ;;
+esac
