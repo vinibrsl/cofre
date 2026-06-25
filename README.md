@@ -25,8 +25,17 @@ OPENAI_API_KEY="$(cofre openai)" my-command
 - Save a secret: `cofre set openai`
 - Use a secret: `OPENAI_API_KEY="$(cofre openai)" my-command`
 - Pipe a secret in: `printf '%s\n' "$OPENAI_API_KEY" | cofre set openai`
+- Save from the macOS clipboard: `pbpaste | cofre set openai`
 - List saved names: `cofre ls`
 - Remove a secret: `cofre rm openai`
 - Use another directory: `SECRET_DIR="$HOME/private/secrets" cofre ls`
 - Edit a multi-line secret: `cofre edit openai`
 - Show every command: `cofre help`
+
+## Troubleshooting
+
+- If `cofre set <name>` prints `gpg: problem with the agent: Inappropriate
+  ioctl for device`, GPG could not open its passphrase prompt. In an
+  interactive shell, run `export GPG_TTY="$(tty)"` and
+  `gpg-connect-agent updatestartuptty /bye`. If that fixes it, add the
+  `GPG_TTY` export to your shell startup file.

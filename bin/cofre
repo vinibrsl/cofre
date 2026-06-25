@@ -95,8 +95,6 @@ set_secret() {
 
   if [ -t 0 ]; then
     secret="$(read_hidden "Secret: ")"
-    confirm="$(read_hidden "Confirm: ")"
-    [ "$secret" = "$confirm" ] || die "secrets did not match"
   else
     IFS= read -r secret || secret=""
   fi
