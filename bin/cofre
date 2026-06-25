@@ -96,7 +96,7 @@ set_secret() {
   if [ -t 0 ]; then
     secret="$(read_hidden "Secret: ")"
   else
-    IFS= read -r secret || secret=""
+    IFS= read -r secret || secret="${secret:-}"
   fi
 
   [ -n "$secret" ] || die "empty secret not stored"
